@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { useEffect, useState } from "react";
 import { addDays, dayKey, endOfDayMs } from "@/lib/dates";
+import { applyContactEdit, applyPersonNoteEdit } from "@/lib/people";
 
 export type Board = { id: string; name: string; color: string; inbox: boolean; source?: "kremlin"; updatedAt?: number };
 export type Mark = { id: string; name: string; color: string };
@@ -275,6 +276,7 @@ type State = {
   updateContact: (id: string, patch: Partial<Omit<Contact, "id">>) => void;
   deleteContact: (id: string) => void;
   addPersonNote: (text: string, contactId?: string) => void;
+  updatePersonNote: (id: string, patch: { text?: string; contactId?: string }) => void;
   deletePersonNote: (id: string) => void;
   addIdea: (idea: Omit<Idea, "id">) => void;
   addBook: (book: Omit<Book, "id" | "date">) => void;
@@ -595,7 +597,10 @@ export const usePlanner = create<State>()(
           tasks: get().tasks.map((task) => ({ ...task, labelIds: (task.labelIds ?? []).filter((labelId) => labelId !== id) })),
         }),
       addContact: (contact) => set({ contacts: [...get().contacts, { ...contact, id: uid() }] }),
-      updateContact: (id, patch) => set({ contacts: get().contacts.map((item) => (item.id === id ? { ...item, ...patch } : item)) }),
+      updateContact: (id, patch) =>
+        set({
+          contacts: get().contacts.map((item) => (item.id === id ? applyContactEdit(item, patch) : item)),
+        }),
       deleteContact: (id) => set({ contacts: get().contacts.filter((item) => item.id !== id) }),
       addPersonNote: (text, contactId = "") => {
         const clean = text.trim();
@@ -604,6 +609,10 @@ export const usePlanner = create<State>()(
           personNotes: [{ id: uid(), contactId, text: clean, created: new Date().toISOString() }, ...(get().personNotes ?? [])],
         });
       },
+      updatePersonNote: (id, patch) =>
+        set({
+          personNotes: (get().personNotes ?? []).map((note) => (note.id === id ? applyPersonNoteEdit(note, patch) : note)),
+        }),
       deletePersonNote: (id) => set({ personNotes: (get().personNotes ?? []).filter((note) => note.id !== id) }),
       addIdea: (idea) => set({ ideas: [{ ...idea, id: uid() }, ...get().ideas] }),
       addBook: (book) => set({ books: [{ ...book, id: uid(), date: dayKey() }, ...get().books] }),

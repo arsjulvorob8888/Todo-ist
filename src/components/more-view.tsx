@@ -2,7 +2,25 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { Field, inputClass, Modal } from "@/components/modal";
 import { dayKey, monthDayLabel, nextCelebration, parseCelebration } from "@/lib/dates";
-import { usePlanner, type Book, type BookKind, type BookStatus, type Priority } from "@/lib/store";
+import {
+  birthdayFromDateInput,
+  birthdayToDateInput,
+  contactCelebrationMonth,
+  contactKind,
+  contactKindLabel,
+  DEFAULT_PEOPLE_FILTERS,
+  matchesPeopleFilters,
+  PEOPLE_MONTHS,
+  peopleFiltersActive,
+  parsePeopleKind,
+  parsePeopleMonth,
+  resetPeopleFilters,
+  validateContactDraft,
+  validateNoteText,
+  type PeopleEventKind,
+  type PeopleFilters,
+} from "@/lib/people";
+import { usePlanner, type Book, type BookKind, type BookStatus, type Contact, type PersonNote, type Priority } from "@/lib/store";
 import { KremlinBadge, kremlinProjectClass } from "@/lib/kremlin-mark";
 
 const TITLES = {
@@ -136,8 +154,10 @@ export function LibraryView({ section, shelf = "lists" }: { section: keyof typeo
   const ideas = usePlanner((s) => s.ideas);
   const books = usePlanner((s) => s.books);
   const addContact = usePlanner((s) => s.addContact);
+  const updateContact = usePlanner((s) => s.updateContact);
   const deleteContact = usePlanner((s) => s.deleteContact);
   const addPersonNote = usePlanner((s) => s.addPersonNote);
+  const updatePersonNote = usePlanner((s) => s.updatePersonNote);
   const deletePersonNote = usePlanner((s) => s.deletePersonNote);
   const addIdea = usePlanner((s) => s.addIdea);
   const addBook = usePlanner((s) => s.addBook);
@@ -175,8 +195,10 @@ export function LibraryView({ section, shelf = "lists" }: { section: keyof typeo
           contacts={contacts}
           notes={personNotes}
           onAdd={addContact}
+          onUpdate={updateContact}
           onDelete={deleteContact}
           onAddNote={addPersonNote}
+          onUpdateNote={updatePersonNote}
           onDeleteNote={deletePersonNote}
         />
       ) : null}
@@ -295,36 +317,72 @@ function People({
   contacts,
   notes,
   onAdd,
+  onUpdate,
   onDelete,
   onAddNote,
+  onUpdateNote,
   onDeleteNote,
 }: {
-  contacts: { id: string; name: string; group: string; birthday: string; kind?: "birthday" | "holiday" }[];
-  notes: { id: string; contactId: string; text: string; created: string }[];
-  onAdd: (contact: { name: string; group: string; birthday: string; kind?: "birthday" | "holiday" }) => void;
+  contacts: Contact[];
+  notes: PersonNote[];
+  onAdd: (contact: { name: string; group: string; birthday: string; kind?: PeopleEventKind }) => void;
+  onUpdate: (id: string, patch: Partial<Omit<Contact, "id">>) => void;
   onDelete: (id: string) => void;
   onAddNote: (text: string, contactId?: string) => void;
+  onUpdateNote: (id: string, patch: { text?: string; contactId?: string }) => void;
   onDeleteNote: (id: string) => void;
 }) {
   const today = dayKey();
   const [eventName, setEventName] = useState("");
-  const [kind, setKind] = useState<"birthday" | "holiday">("birthday");
+  const [kind, setKind] = useState<PeopleEventKind>("birthday");
   const [eventDate, setEventDate] = useState("");
   const [note, setNote] = useState("");
   const [notePerson, setNotePerson] = useState("");
   const [sort, setSort] = useState<"soon" | "asc" | "desc">("soon");
   const [tab, setTab] = useState<"dates" | "notes">("dates");
-  const celebrations = contacts
-    .map((person) => ({ person, next: nextCelebration(person.birthday, today) }))
-    .filter((item): item is { person: (typeof contacts)[number]; next: NonNullable<ReturnType<typeof nextCelebration>> } => item.next != null)
+  const [filters, setFilters] = useState<PeopleFilters>(DEFAULT_PEOPLE_FILTERS);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftName, setDraftName] = useState("");
+  const [draftKind, setDraftKind] = useState<PeopleEventKind>("birthday");
+  const [draftGroup, setDraftGroup] = useState("");
+  const [draftDate, setDraftDate] = useState("");
+  const [draftNotes, setDraftNotes] = useState<Record<string, string>>({});
+  const [formError, setFormError] = useState("");
+  const [editingNote, setEditingNote] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [notePersonDraft, setNotePersonDraft] = useState("");
+  const [noteError, setNoteError] = useState("");
+  const filtered = contacts.filter((person) => matchesPeopleFilters(person, filters));
+  const rows = filtered.map((person) => ({ person, next: nextCelebration(person.birthday, today) }));
+  const listed = [...rows].sort((a, b) => comparePeople(a, b, sort));
+  const soon = rows
+    .filter(
+      (item): item is { person: Contact; next: NonNullable<ReturnType<typeof nextCelebration>> } =>
+        item.next != null && item.next.days <= 14,
+    )
     .sort((a, b) => a.next.days - b.next.days || a.person.name.localeCompare(b.person.name, "ru"));
-  const listed = [...celebrations].sort((a, b) => {
-    if (sort === "soon") return a.next.days - b.next.days || a.person.name.localeCompare(b.person.name, "ru");
-    const left = calendarOrder(a.person.birthday);
-    const right = calendarOrder(b.person.birthday);
-    return sort === "asc" ? left - right : right - left;
-  });
-  const soon = celebrations.filter((item) => item.next.days <= 14);
+  const editing = contacts.find((person) => person.id === editingId) ?? null;
+  const editingNotes = editing ? notes.filter((item) => item.contactId === editing.id) : [];
+  const monthLabel = PEOPLE_MONTHS.find((item) => item.id === filters.month)?.label;
+
+  function openEdit(person: Contact) {
+    setEditingId(person.id);
+    setDraftName(person.name);
+    setDraftKind(contactKind(person));
+    setDraftGroup(person.group);
+    setDraftDate(birthdayToDateInput(person.birthday));
+    setDraftNotes(Object.fromEntries(notes.filter((item) => item.contactId === person.id).map((item) => [item.id, item.text])));
+    setFormError("");
+  }
+
+  function chooseDraftKind(next: PeopleEventKind) {
+    setDraftKind(next);
+    setDraftGroup((current) => {
+      const trimmed = current.trim();
+      if (!trimmed || trimmed === "День рождения" || trimmed === "Праздник") return contactKindLabel(next);
+      return current;
+    });
+  }
 
   return (
     <div className="space-y-6">
@@ -347,24 +405,32 @@ function People({
       </nav>
       {tab === "dates" ? (
       <>
+      <PeopleFiltersBar filters={filters} onChange={setFilters} />
       <section className="rounded-card border border-line bg-panel p-4">
         <h2 className="font-display text-2xl">Ближайшие 2 недели</h2>
-        {soon.length === 0 ? <p className="mt-2 text-sm text-mist">В ближайшие 14 дней дней рождения и праздников нет.</p> : null}
+        {soon.length === 0 ? (
+          <p className="mt-2 text-sm text-mist">
+            {peopleFiltersActive(filters) ? "В выбранном фильтре ближайших дат нет." : "В ближайшие 14 дней дней рождения и праздников нет."}
+          </p>
+        ) : null}
         <ul className="mt-3 space-y-2">
           {soon.map(({ person, next }) => (
             <li key={person.id} className="flex items-center justify-between gap-3 text-sm">
               <span>
                 {person.name}
-                <span className="text-mist"> · {person.kind === "holiday" ? "праздник" : "день рождения"} · {monthDayLabel(person.birthday)}</span>
+                <span className="text-mist"> · {personMeta(person)}</span>
               </span>
-              <span className="shrink-0 text-gold">{next.days === 0 ? "сегодня" : next.days === 1 ? "завтра" : `через ${next.days} дн.`}</span>
+              <span className="shrink-0 text-gold">{whenLabel(next.days)}</span>
             </li>
           ))}
         </ul>
       </section>
 
       <section className="rounded-card border border-line bg-panel p-4">
-        <h2 className="font-display text-2xl">Дни рождения и праздники</h2>
+        <h2 className="font-display text-2xl">
+          Дни рождения и праздники
+          {monthLabel ? <span className="text-gold"> · {monthLabel}</span> : null}
+        </h2>
         <form
           className="mt-3 space-y-3"
           onSubmit={(event) => {
@@ -414,21 +480,31 @@ function People({
         </div>
         <ul className="mt-4 space-y-2">
           {listed.map(({ person, next }) => (
-            <li key={person.id} className="flex items-center justify-between gap-3 rounded-2xl border border-line px-3 py-3">
-              <span>
+            <li key={person.id} className="flex flex-col gap-2 rounded-2xl border border-line px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <span className="min-w-0">
                 {person.name}
                 <span className="mt-0.5 block text-xs text-mist">
-                  {person.kind === "holiday" ? "Праздник" : "День рождения"} · {monthDayLabel(person.birthday)}
-                  {sort === "soon" ? ` · ${next.days === 0 ? "сегодня" : next.days === 1 ? "завтра" : `через ${next.days} дн.`}` : ""}
-                  {next.year && person.kind !== "holiday" && next.days === 0 ? ` · исполняется ${Number(today.slice(0, 4)) - next.year}` : ""}
+                  {personMeta(person)}
+                  {sort === "soon" && next ? ` · ${whenLabel(next.days)}` : ""}
+                  {next?.year && contactKind(person) !== "holiday" && next.days === 0 ? ` · исполняется ${Number(today.slice(0, 4)) - next.year}` : ""}
                 </span>
               </span>
-              <button type="button" className="text-sm text-ember" onClick={() => onDelete(person.id)}>
-                Удалить
-              </button>
+              <span className="flex shrink-0 gap-4">
+                <button type="button" className="min-h-11 text-sm text-gold" data-testid="people-edit" onClick={() => openEdit(person)}>
+                  Править
+                </button>
+                <button type="button" className="min-h-11 text-sm text-ember" onClick={() => onDelete(person.id)}>
+                  Удалить
+                </button>
+              </span>
             </li>
           ))}
         </ul>
+        {listed.length === 0 ? (
+          <p className="mt-4 text-sm text-mist" data-testid="people-empty">
+            {peopleFiltersActive(filters) ? "Никого не нашлось. Смените месяц или сбросьте фильтр." : "Пока никого нет."}
+          </p>
+        ) : null}
       </section>
       </>
       ) : null}
@@ -461,23 +537,239 @@ function People({
         <ul className="mt-4 space-y-2">
           {notes.map((item) => {
             const person = contacts.find((contact) => contact.id === item.contactId);
+            const open = editingNote === item.id;
             return (
               <li key={item.id} className="rounded-2xl border border-line px-3 py-3">
                 <p className="text-xs text-mist">
                   {person?.name ?? "Без привязки"} · {new Date(item.created).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
                 </p>
-                <p className="mt-1 whitespace-pre-wrap">{item.text}</p>
-                <button type="button" className="mt-2 text-sm text-ember" onClick={() => onDeleteNote(item.id)}>
-                  Удалить
-                </button>
+                {open ? (
+                  <form
+                    className="mt-2 space-y-2"
+                    data-testid="people-note-edit"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const error = validateNoteText(noteDraft);
+                      if (error) {
+                        setNoteError(error);
+                        return;
+                      }
+                      onUpdateNote(item.id, { text: noteDraft, contactId: notePersonDraft });
+                      setEditingNote(null);
+                      setNoteError("");
+                    }}
+                  >
+                    <select className={inputClass} aria-label="Привязка заметки" value={notePersonDraft} onChange={(event) => setNotePersonDraft(event.target.value)}>
+                      <option value="">Без привязки к человеку</option>
+                      {[...contacts].sort((a, b) => a.name.localeCompare(b.name, "ru")).map((personOption) => (
+                        <option key={personOption.id} value={personOption.id}>
+                          {personOption.name}
+                        </option>
+                      ))}
+                    </select>
+                    <textarea className={inputClass} rows={3} aria-label="Текст заметки" value={noteDraft} onChange={(event) => setNoteDraft(event.target.value)} />
+                    {noteError ? <p className="text-sm text-ember">{noteError}</p> : null}
+                    <div className="flex gap-4">
+                      <button type="submit" className="min-h-11 text-sm text-gold">
+                        Сохранить
+                      </button>
+                      <button type="button" className="min-h-11 text-sm text-mist" onClick={() => setEditingNote(null)}>
+                        Отмена
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <>
+                    <p className="mt-1 whitespace-pre-wrap">{item.text}</p>
+                    <span className="mt-2 flex gap-4">
+                      <button
+                        type="button"
+                        className="min-h-11 text-sm text-gold"
+                        data-testid="people-note-edit-open"
+                        onClick={() => {
+                          setEditingNote(item.id);
+                          setNoteDraft(item.text);
+                          setNotePersonDraft(item.contactId);
+                          setNoteError("");
+                        }}
+                      >
+                        Править
+                      </button>
+                      <button type="button" className="min-h-11 text-sm text-ember" onClick={() => onDeleteNote(item.id)}>
+                        Удалить
+                      </button>
+                    </span>
+                  </>
+                )}
               </li>
             );
           })}
         </ul>
       </section>
       ) : null}
+      {editing ? (
+        <Modal title="Карточка" onClose={() => setEditingId(null)}>
+          <form
+            className="space-y-3"
+            data-testid="people-edit-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const birthday = birthdayFromDateInput(draftDate, editing.birthday);
+              const error = validateContactDraft({ name: draftName, group: draftGroup, birthday, kind: draftKind });
+              if (error) {
+                setFormError(error);
+                return;
+              }
+              const blankNote = editingNotes.find((item) => validateNoteText(draftNotes[item.id] ?? ""));
+              if (blankNote) {
+                setFormError("Заметка не может быть пустой");
+                return;
+              }
+              onUpdate(editing.id, {
+                name: draftName,
+                group: draftGroup,
+                birthday,
+                kind: draftKind,
+              });
+              for (const item of editingNotes) onUpdateNote(item.id, { text: draftNotes[item.id] ?? item.text });
+              setEditingId(null);
+            }}
+          >
+            <Field label="Имя">
+              <input className={inputClass} aria-label="Имя" value={draftName} onChange={(event) => setDraftName(event.target.value)} />
+            </Field>
+            <Field label="Тип">
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={`min-h-11 rounded-full px-3 py-1 text-sm ${draftKind === "birthday" ? "bg-gold text-ink" : "bg-panel-2 text-mist"}`} onClick={() => chooseDraftKind("birthday")}>
+                  День рождения
+                </button>
+                <button type="button" className={`min-h-11 rounded-full px-3 py-1 text-sm ${draftKind === "holiday" ? "bg-gold text-ink" : "bg-panel-2 text-mist"}`} onClick={() => chooseDraftKind("holiday")}>
+                  Праздник
+                </button>
+              </div>
+            </Field>
+            <Field label="Категория">
+              <input className={inputClass} aria-label="Категория" value={draftGroup} onChange={(event) => setDraftGroup(event.target.value)} />
+            </Field>
+            <Field label="Дата">
+              <input className={inputClass} type="date" aria-label="Дата события" value={draftDate} onChange={(event) => setDraftDate(event.target.value)} />
+            </Field>
+            {editingNotes.length ? (
+              <div className="space-y-2">
+                <p className="text-sm text-mist">Заметки</p>
+                {editingNotes.map((item) => (
+                  <textarea
+                    key={item.id}
+                    className={inputClass}
+                    rows={2}
+                    aria-label="Заметка карточки"
+                    value={draftNotes[item.id] ?? ""}
+                    onChange={(event) => setDraftNotes((current) => ({ ...current, [item.id]: event.target.value }))}
+                  />
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm text-mist">Заметок пока нет. Их можно добавить на вкладке «Заметки».</p>
+            )}
+            {formError ? (
+              <p className="text-sm text-ember" data-testid="people-edit-error">
+                {formError}
+              </p>
+            ) : null}
+            <button type="submit" className="min-h-11 w-full rounded-full bg-gold py-3 text-ink" data-testid="people-save">
+              Сохранить
+            </button>
+          </form>
+        </Modal>
+      ) : null}
     </div>
   );
+}
+
+function PeopleFiltersBar({ filters, onChange }: { filters: PeopleFilters; onChange: (filters: PeopleFilters) => void }) {
+  return (
+    <div className="grid gap-2 sm:grid-cols-2" data-testid="people-filters">
+      <label className="block text-sm text-mist">
+        Месяц
+        <select
+          className={`${inputClass} mt-1`}
+          data-testid="people-month-filter"
+          aria-label="Месяц"
+          value={String(filters.month)}
+          onChange={(event) => onChange({ ...filters, month: parsePeopleMonth(event.target.value) })}
+        >
+          <option value="0">Все месяцы</option>
+          {PEOPLE_MONTHS.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="block text-sm text-mist">
+        Тип
+        <select
+          className={`${inputClass} mt-1`}
+          data-testid="people-kind-filter"
+          aria-label="Тип события"
+          value={filters.kind}
+          onChange={(event) => onChange({ ...filters, kind: parsePeopleKind(event.target.value) })}
+        >
+          <option value="all">Все</option>
+          <option value="birthday">Дни рождения</option>
+          <option value="holiday">Праздники</option>
+        </select>
+      </label>
+      <label className="block text-sm text-mist sm:col-span-2">
+        Поиск
+        <input
+          className={`${inputClass} mt-1`}
+          data-testid="people-search"
+          aria-label="Поиск по имени или категории"
+          placeholder="Имя или категория"
+          value={filters.query}
+          onChange={(event) => onChange({ ...filters, query: event.target.value })}
+        />
+      </label>
+      {peopleFiltersActive(filters) ? (
+        <button type="button" className="min-h-11 justify-self-start text-sm text-gold sm:col-span-2" data-testid="people-filter-reset" onClick={() => onChange(resetPeopleFilters())}>
+          Сбросить фильтр
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function personMeta(person: Contact) {
+  const kind = contactKind(person);
+  const label = contactKindLabel(kind);
+  const date = contactCelebrationMonth(person.birthday) == null ? "дата не указана" : monthDayLabel(person.birthday);
+  const group = person.group.trim() && person.group.trim() !== label ? ` · ${person.group.trim()}` : "";
+  return `${label}${group} · ${date}`;
+}
+
+function whenLabel(days: number) {
+  if (days === 0) return "сегодня";
+  if (days === 1) return "завтра";
+  return `через ${days} дн.`;
+}
+
+function comparePeople(
+  a: { person: Contact; next: ReturnType<typeof nextCelebration> },
+  b: { person: Contact; next: ReturnType<typeof nextCelebration> },
+  sort: "soon" | "asc" | "desc",
+) {
+  if (sort === "soon") {
+    const left = a.next?.days ?? 99999;
+    const right = b.next?.days ?? 99999;
+    return left - right || a.person.name.localeCompare(b.person.name, "ru");
+  }
+  const emptyLeft = contactCelebrationMonth(a.person.birthday) == null;
+  const emptyRight = contactCelebrationMonth(b.person.birthday) == null;
+  if (emptyLeft !== emptyRight) return emptyLeft ? 1 : -1;
+  const left = calendarOrder(a.person.birthday);
+  const right = calendarOrder(b.person.birthday);
+  return sort === "asc" ? left - right || a.person.name.localeCompare(b.person.name, "ru") : right - left || a.person.name.localeCompare(b.person.name, "ru");
 }
 
 function calendarOrder(raw: string) {
