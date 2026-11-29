@@ -9,6 +9,7 @@ import { authEnabled } from "@/lib/auth/client";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { SIGN_IN_TASKS_MESSAGE, tasksForSession } from "@/lib/recovery";
 import { dayScore, habitDue, habitStreak, levelInfo, spanSeconds, streakCount, usePlanner, type Contact, type Pomo, type Task } from "@/lib/store";
+import { TodayBirthdays } from "@/lib/today-birthdays";
 import { KremlinAction, KremlinBadge, isKremlinSource, kremlinCardClass, kremlinCardStyle } from "@/lib/kremlin-mark";
 
 export function Today() {
@@ -90,6 +91,7 @@ export function Today() {
               <p className="mt-3 h-16 text-mist">...</p>
             )}
           </article>
+          <TodayBirthdays contacts={contacts} today={today} />
           <div className="grid gap-3 sm:grid-cols-2">
         <article className="rounded-card border border-line bg-panel p-4">
           <div className="flex items-center gap-2 text-ember">
